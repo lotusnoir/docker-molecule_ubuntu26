@@ -7,40 +7,33 @@ ENV container=docker
 ENV DEBIAN_FRONTEND=noninteractive
 STOPSIGNAL SIGRTMIN+3
 
-RUN apt-get update && apt-get -y upgrade \
+# Ansible itself runs on the controller: only Python is needed here
+RUN apt-get update \
+    && apt-get -y upgrade \
     && apt-get install -y --no-install-recommends \
-        ubuntu-keyring apt-utils vim locales systemd systemd-sysv sudo \
-        python3-apt python3-pip iproute2 net-tools wget ca-certificates curl python-is-python3 \
+        apt-utils ca-certificates cron curl dbus git gnupg iproute2 \
+        kmod locales logrotate net-tools procps python-is-python3 python3 python3-apt \
+        python3-cryptography python3-pip python3-setuptools sudo systemd systemd-sysv vim wget \
+    && sed -i 's/^# en_US.UTF-8 UTF-8/en_US.UTF-8 UTF-8/' /etc/locale.gen \
+    && locale-gen \
+    && update-locale LANG=en_US.UTF-8 \
     && apt-get clean \
-    && rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/* /usr/share/doc /usr/share/man
-
-RUN sed -i -e 's/# en_US.UTF-8 UTF-8/en_US.UTF-8 UTF-8/' /etc/locale.gen && \
-    dpkg-reconfigure --frontend=noninteractive locales && \
-    update-locale LANG=en_US.UTF-8
+    && rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/*
 
 ENV LANG=en_US.UTF-8
 ENV LC_ALL=en_US.UTF-8
 ENV LANGUAGE=en_US:en
 
-RUN pip3 install --break-system-packages --no-cache-dir ansible cryptography jmespath
+# Last step on systemd: a package upgrade puts these links back.
+# Nothing here belongs to a container (udev, getty, sysctl, kernel modules, mounts), and each extra
+# service uses inotify instances, limited to 128 for all the containers of a host by default
+RUN find /lib/systemd/system/sysinit.target.wants -mindepth 1 ! -name systemd-tmpfiles-setup.service -delete \
+    && rm -f /etc/systemd/system/*.wants/* \
+        /lib/systemd/system/multi-user.target.wants/* \
+        /lib/systemd/system/local-fs.target.wants/* \
+        /lib/systemd/system/basic.target.wants/* \
+        /lib/systemd/system/sockets.target.wants/*udev* \
+        /lib/systemd/system/sockets.target.wants/*initctl*
 
-# Pin goss version + verify checksum (update both when bumping version)
-ENV GOSS_VERSION=0.4.9
-ENV GOSS_SHA256="87dd36cfa1b8b50554e6e2ca29168272e26755b19ba5438341f7c66b36decc19"
-RUN wget -q -O /usr/local/bin/goss \
-        https://github.com/aelsabbahy/goss/releases/download/v${GOSS_VERSION}/goss-linux-amd64 \
-    && echo "${GOSS_SHA256}  /usr/local/bin/goss" | sha256sum -c - \
-    && chmod +x /usr/local/bin/goss
-
-RUN rm -f /lib/systemd/system/multi-user.target.wants/* \
-    /lib/systemd/system/systemd*udev* \
-    /lib/systemd/system/getty.target \
-    /etc/systemd/system/*.wants/* \
-    /lib/systemd/system/local-fs.target.wants/* \
-    /lib/systemd/system/sockets.target.wants/*udev* \
-    /lib/systemd/system/sockets.target.wants/*initctl* \
-    /lib/systemd/system/sysinit.target.wants/systemd-tmpfiles-setup* \
-    /lib/systemd/system/systemd-update-utmp*
-
-VOLUME [ "/tmp", "/run", "/run/lock" ]
-ENTRYPOINT ["/lib/systemd/systemd", "log-level=info", "unit=sysinit.target"]
+# No VOLUME: Molecule never removes them, each run would leave orphans. systemd mounts /run itself (--privileged)
+ENTRYPOINT ["/lib/systemd/systemd"]
